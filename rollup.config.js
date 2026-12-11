@@ -1,4 +1,5 @@
 import resolve from '@rollup/plugin-node-resolve';
+import terser from '@rollup/plugin-terser';
 import typescript from '@rollup/plugin-typescript';
 
 export default {
@@ -7,17 +8,20 @@ export default {
     {
       file: 'dist/index.cjs',
       format: 'cjs',
-      exports: 'named'
+      exports: 'named',
+      sourcemap: true
     },
     {
       file: 'dist/index.esm.js',
-      format: 'esm'
+      format: 'esm',
+      sourcemap: true
     },
     {
       file: 'dist/index.umd.js',
       format: 'umd',
       name: 'AutoFormFiller',
-      exports: 'named'
+      exports: 'named',
+      sourcemap: true
     }
   ],
   plugins: [
@@ -25,7 +29,12 @@ export default {
     typescript({
       declaration: true,
       declarationDir: 'dist',
-      rootDir: 'src'
-    })
+      rootDir: 'src',
+      sourceMap: true,
+      // Embed the TypeScript source in the maps; src/ isn't in the package.
+      inlineSources: true
+    }),
+    // Minify every build; source maps keep stack traces readable.
+    terser({ format: { comments: false } })
   ]
-}; 
+};

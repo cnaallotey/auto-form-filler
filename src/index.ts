@@ -27,6 +27,32 @@ export interface FormFillerConfig {
   transform?: Record<string, (value: string) => string>;
   /** Only these parameters may fill fields. `*` matches anything. */
   allow?: string[];
+  /** Where values are read from: the query string, the `#hash`, or both (the hash wins). */
+  source?: 'query' | 'hash' | 'both';
+  /** Called after at least one field is filled, with the values that were filled. */
+  onFill?: (form: HTMLFormElement, data: Record<string, string>) => void;
+  /** Fill components that aren't native inputs, such as Radix, Headless UI or MUI pickers. */
+  fieldHandlers?: FieldHandler[];
+  /** Also look for the form and its fields inside open shadow roots (web components). */
+  shadowDom?: boolean;
+}
+
+export interface FieldHandlerContext {
+  /** The parameter name, without any prefix. */
+  key: string;
+  form: HTMLFormElement;
+}
+
+export interface FieldHandler {
+  /** CSS selector for the elements this handler fills, e.g. `'[role="combobox"]'`. */
+  match: string;
+  /**
+   * Puts the values into the element. `values` holds every value of a repeated
+   * parameter. Return `false` when they don't fit, so the field counts as skipped.
+   */
+  fill: (element: HTMLElement, values: string[], context: FieldHandlerContext) => boolean | void;
+  /** Returns true when the element already has a value. Used with `overwrite: false`. */
+  hasValue?: (element: HTMLElement) => boolean;
 }
 
 type RequiredFormFillerConfig = Omit<Required<FormFillerConfig>, 'customSubmitFunction' | 'allow'> & {
@@ -40,6 +66,21 @@ export interface FieldMapping {
 
 export type PrefillValue = string | number | boolean;
 export type PrefillData = Record<string, PrefillValue | PrefillValue[] | null | undefined>;
+
+/** Fired on the form, and bubbling, after fields are filled. */
+export const FILLED_EVENT = 'autoformfill:filled';
+
+export interface FilledEventDetail {
+  form: HTMLFormElement;
+  /** The parameters that filled a field, keyed by name without any prefix. */
+  data: Record<string, string>;
+}
+
+declare global {
+  interface HTMLElementEventMap {
+    'autoformfill:filled': CustomEvent<FilledEventDetail>;
+  }
+}
 
 type FormField = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 
@@ -72,6 +113,31 @@ function isFormField(el: Element): el is FormField {
   return el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA';
 }
 
+/** Custom elements always have a hyphen in their tag name. */
+function isCustomElement(el: Element): boolean {
+  return el.tagName.includes('-');
+}
+
+/** querySelectorAll that also looks inside open shadow roots, light DOM first. */
+function deepQueryAll(root: ParentNode, selector: string): Element[] {
+  const results = Array.from(root.querySelectorAll(selector));
+  root.querySelectorAll('*').forEach((el) => {
+    if (el.shadowRoot) {
+      results.push(...deepQueryAll(el.shadowRoot, selector));
+    }
+  });
+  return results;
+}
+
+/**
+ * Parameters in a URL fragment such as `#email=a%40b.c` or `#?email=a%40b.c`.
+ * Returns null for a plain anchor like `#pricing`, which has no `=`.
+ */
+function hashParams(hash: string): URLSearchParams | null {
+  const raw = hash.replace(/^#\??/, '');
+  return raw.includes('=') ? new URLSearchParams(raw) : null;
+}
+
 function last<T>(items: T[]): T {
   return items[items.length - 1];
 }
@@ -92,8 +158,9 @@ function setNativeProperty(el: Element, prop: 'value' | 'checked' | 'selected', 
 }
 
 function dispatchChange(el: Element): void {
-  el.dispatchEvent(new Event('input', { bubbles: true }));
-  el.dispatchEvent(new Event('change', { bubbles: true }));
+  // composed: the events also cross shadow-root boundaries, like real ones do.
+  el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
 }
 
 /**
@@ -101,14 +168,22 @@ function dispatchChange(el: Element): void {
  * exactly. Arrays become repeated parameters; `null` and `undefined` remove
  * the parameter. Works with absolute and relative URLs.
  */
-export function buildPrefillUrl(url: string, data: PrefillData, options: { prefix?: string } = {}): string {
+export function buildPrefillUrl(
+  url: string,
+  data: PrefillData,
+  options: { prefix?: string; hash?: boolean } = {}
+): string {
   const prefix = options.prefix ?? '';
   const hashIndex = url.indexOf('#');
   const hash = hashIndex >= 0 ? url.slice(hashIndex) : '';
   const beforeHash = hashIndex >= 0 ? url.slice(0, hashIndex) : url;
   const queryIndex = beforeHash.indexOf('?');
   const path = queryIndex >= 0 ? beforeHash.slice(0, queryIndex) : beforeHash;
-  const params = new URLSearchParams(queryIndex >= 0 ? beforeHash.slice(queryIndex + 1) : '');
+  const query = queryIndex >= 0 ? beforeHash.slice(queryIndex + 1) : '';
+
+  // With `hash: true` the values go after `#`, which browsers never send to
+  // the server. A plain anchor such as `#pricing` is replaced.
+  const params = options.hash ? (hashParams(hash) ?? new URLSearchParams()) : new URLSearchParams(query);
 
   Object.keys(data).forEach((key) => {
     const name = prefix + key;
@@ -120,8 +195,11 @@ export function buildPrefillUrl(url: string, data: PrefillData, options: { prefi
     (Array.isArray(raw) ? raw : [raw]).forEach(value => params.append(name, String(value)));
   });
 
-  const query = params.toString();
-  return path + (query ? '?' + query : '') + hash;
+  const encoded = params.toString();
+  if (options.hash) {
+    return path + (query ? '?' + query : '') + (encoded ? '#' + encoded : '');
+  }
+  return path + (encoded ? '?' + encoded : '') + hash;
 }
 
 export class AutoFormFiller {
@@ -169,7 +247,11 @@ export class AutoFormFiller {
       overwrite: config.overwrite ?? true,
       prefix: config.prefix ?? '',
       transform: config.transform ?? {},
-      allow: config.allow
+      allow: config.allow,
+      source: config.source ?? 'query',
+      onFill: config.onFill || (() => {}),
+      fieldHandlers: config.fieldHandlers ?? [],
+      shadowDom: config.shadowDom ?? false
     };
     this.isAllowed = this.config.allow ? toMatcher(this.config.allow) : () => true;
     this.shouldPersist = toMatcher(this.config.persist);
@@ -183,26 +265,46 @@ export class AutoFormFiller {
 
   // ---------- Reading parameters ----------
 
-  /** Parameters from the URL, keyed by name without the prefix. Repeated parameters keep every value. */
+  /**
+   * Parameters from the URL's query string and/or hash, keyed by name without
+   * the prefix. Repeated parameters keep every value; with `source: 'both'` a
+   * parameter in the hash replaces the same one in the query string.
+   */
   private readUrlParams(): Map<string, string[]> {
     const params = new Map<string, string[]>();
     const prefix = this.config.prefix;
-    // URLSearchParams already percent-decodes keys and values.
-    new URLSearchParams(window.location.search).forEach((value, rawKey) => {
-      if (prefix && !rawKey.startsWith(prefix)) {
-        return;
+    const source = this.config.source;
+
+    const read = (search: URLSearchParams) => {
+      const found = new Map<string, string[]>();
+      // URLSearchParams already percent-decodes keys and values.
+      search.forEach((value, rawKey) => {
+        if (prefix && !rawKey.startsWith(prefix)) {
+          return;
+        }
+        const key = rawKey.slice(prefix.length);
+        if (!key) {
+          return;
+        }
+        const values = found.get(key);
+        if (values) {
+          values.push(value);
+        } else {
+          found.set(key, [value]);
+        }
+      });
+      found.forEach((values, key) => params.set(key, values));
+    };
+
+    if (source !== 'hash') {
+      read(new URLSearchParams(window.location.search));
+    }
+    if (source !== 'query') {
+      const fromHash = hashParams(window.location.hash || '');
+      if (fromHash) {
+        read(fromHash);
       }
-      const key = rawKey.slice(prefix.length);
-      if (!key) {
-        return;
-      }
-      const values = params.get(key);
-      if (values) {
-        values.push(value);
-      } else {
-        params.set(key, [value]);
-      }
-    });
+    }
     return params;
   }
 
@@ -302,17 +404,19 @@ export class AutoFormFiller {
    * Finds the first field matching the comma-separated selectors that belongs
    * to `form` — either nested inside it or associated via the `form` attribute.
    */
-  private findFormField(form: HTMLFormElement, selectors: string): FormField | null {
+  private findFormField(form: HTMLFormElement, selectors: string): Element | null {
     const selectorList = selectors.split(',').map(s => s.trim()).filter(Boolean);
 
     for (const selector of selectorList) {
       try {
-        const inside = form.querySelector<FormField>(selector);
+        const inside = this.config.shadowDom
+          ? deepQueryAll(form, selector)[0]
+          : form.querySelector(selector);
         if (inside) {
           return inside;
         }
-        const associated = Array.from(document.querySelectorAll<FormField>(selector))
-          .find(el => el.form === form);
+        const associated = Array.from(document.querySelectorAll(selector))
+          .find(el => isFormField(el) && el.form === form);
         if (associated) {
           return associated;
         }
@@ -324,12 +428,40 @@ export class AutoFormFiller {
     return null;
   }
 
-  private findFieldByName(form: HTMLFormElement, key: string): FormField | null {
+  private findFieldByName(form: HTMLFormElement, key: string): Element | null {
     const fields = Array.from(form.elements).filter(isFormField);
-    return fields.find(el => el.name === key) ?? fields.find(el => el.id === key) ?? null;
+    const native = fields.find(el => el.name === key) ?? fields.find(el => el.id === key);
+    if (native) {
+      return native;
+    }
+    // Custom components and, with shadowDom, fields inside web components.
+    const candidates = (this.config.shadowDom
+      ? deepQueryAll(form, '[name], [id]')
+      : Array.from(form.querySelectorAll('[name], [id]'))
+    ).filter(el => this.canFill(el));
+    return candidates.find(el => el.getAttribute('name') === key)
+      ?? candidates.find(el => el.id === key)
+      ?? null;
   }
 
-  private resolveField(form: HTMLFormElement, key: string): FormField | null {
+  private handlerFor(el: Element): FieldHandler | null {
+    for (const handler of this.config.fieldHandlers) {
+      try {
+        if (el.matches(handler.match)) {
+          return handler;
+        }
+      } catch (error) {
+        this.config.onError(toError(error));
+      }
+    }
+    return null;
+  }
+
+  private canFill(el: Element): boolean {
+    return isFormField(el) || isCustomElement(el) || this.handlerFor(el) !== null;
+  }
+
+  private resolveField(form: HTMLFormElement, key: string): Element | null {
     if (hasOwn(this.config.fieldMappings, key)) {
       const mapped = this.findFormField(form, this.config.fieldMappings[key]);
       if (mapped) {
@@ -341,9 +473,10 @@ export class AutoFormFiller {
 
   /** Other inputs of the same type and name in the same form (radio or checkbox groups). */
   private groupOf(field: HTMLInputElement): HTMLInputElement[] {
+    // Without a form (for example inside a shadow root), look in the same root.
     const pool: Element[] = field.form
       ? Array.from(field.form.elements)
-      : Array.from(document.querySelectorAll('input'));
+      : Array.from((field.getRootNode() as ParentNode).querySelectorAll('input'));
     return pool.filter((el): el is HTMLInputElement =>
       el.tagName === 'INPUT'
       && (el as HTMLInputElement).type === field.type
@@ -385,9 +518,84 @@ export class AutoFormFiller {
   }
 
   /**
-   * Fills the field and returns the value it now holds (comma-separated for
-   * checkbox groups and multi-selects), or null if nothing was filled.
+   * Fills the element and returns the value it now holds (comma-separated for
+   * checkbox groups and multi-selects), or null if nothing was filled. A
+   * matching field handler wins; then native inputs; then custom elements.
    */
+  private fillElement(el: Element, values: string[], context: FieldHandlerContext): string | null {
+    const handler = this.handlerFor(el);
+    if (handler) {
+      return this.fillWithHandler(handler, el as HTMLElement, values, context);
+    }
+    if (isFormField(el)) {
+      return this.fillField(el, values);
+    }
+    if (isCustomElement(el)) {
+      return this.fillCustomElement(el, values);
+    }
+    this.log(`No way to fill <${el.tagName.toLowerCase()}> for "${context.key}". Add a field handler for it.`);
+    return null;
+  }
+
+  private fillWithHandler(
+    handler: FieldHandler,
+    el: HTMLElement,
+    values: string[],
+    context: FieldHandlerContext
+  ): string | null {
+    try {
+      if (!this.config.overwrite && handler.hasValue && handler.hasValue(el)) {
+        this.log(`Left "${context.key}" alone because it already has a value`);
+        return null;
+      }
+      if (handler.fill(el, values, context) === false) {
+        this.log(`Field handler skipped "${context.key}"`, values);
+        return null;
+      }
+      return values.length > 1 ? values.join(',') : values[0];
+    } catch (error) {
+      this.config.onError(toError(error));
+      return null;
+    }
+  }
+
+  /**
+   * Web components such as Shoelace's <sl-input> or <sl-checkbox> expose
+   * `value` or `checked` properties on the element itself.
+   */
+  private fillCustomElement(el: Element, values: string[]): string | null {
+    const component = el as unknown as { value?: unknown; checked?: unknown };
+    const value = last(values);
+    const normalized = value.toLowerCase();
+    const isToggle = typeof component.checked === 'boolean';
+
+    if (!this.config.overwrite) {
+      const hasValue = isToggle
+        ? component.checked === true
+        : typeof component.value === 'string' && component.value !== '';
+      if (hasValue) {
+        this.log(`Left <${el.tagName.toLowerCase()}> alone because it already has a value`);
+        return null;
+      }
+    }
+
+    try {
+      if (isToggle && (TRUTHY_VALUES.includes(normalized) || FALSY_VALUES.includes(normalized))) {
+        component.checked = TRUTHY_VALUES.includes(normalized);
+      } else if ('value' in el) {
+        component.value = value;
+      } else {
+        this.log(`<${el.tagName.toLowerCase()}> has no value property. Add a field handler for it.`);
+        return null;
+      }
+      dispatchChange(el);
+      return value;
+    } catch (error) {
+      this.config.onError(toError(error));
+      return null;
+    }
+  }
+
   private fillField(field: FormField, values: string[]): string | null {
     try {
       if (field.tagName === 'INPUT' && BLOCKED_INPUT_TYPES.includes(field.type)) {
@@ -495,6 +703,17 @@ export class AutoFormFiller {
     return option.value;
   }
 
+  /** Tells the page which values were filled: the onFill callback, then the event. */
+  private notifyFilled(form: HTMLFormElement, data: Record<string, string>): void {
+    try {
+      this.config.onFill(form, { ...data });
+    } catch (error) {
+      this.config.onError(toError(error));
+    }
+    const detail: FilledEventDetail = { form, data: { ...data } };
+    form.dispatchEvent(new CustomEvent(FILLED_EVENT, { bubbles: true, detail }));
+  }
+
   /** Removes the given parameters from the address bar without reloading. */
   private removeFromUrl(keys: string[]): void {
     if (!keys.length) {
@@ -502,8 +721,20 @@ export class AutoFormFiller {
     }
     try {
       const url = new URL(window.location.href);
-      keys.forEach(key => url.searchParams.delete(this.config.prefix + key));
-      window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+      const names = keys.map(key => this.config.prefix + key);
+      let hash = url.hash;
+      if (this.config.source !== 'hash') {
+        names.forEach(name => url.searchParams.delete(name));
+      }
+      if (this.config.source !== 'query') {
+        const fromHash = hashParams(hash);
+        if (fromHash) {
+          names.forEach(name => fromHash.delete(name));
+          const rest = fromHash.toString();
+          hash = rest ? '#' + rest : '';
+        }
+      }
+      window.history.replaceState(window.history.state, '', url.pathname + url.search + hash);
       this.log('Removed parameters from the URL:', keys);
     } catch (error) {
       this.config.onError(toError(error));
@@ -537,7 +768,9 @@ export class AutoFormFiller {
       }
 
       const selector = formSelector || this.config.formSelector;
-      const form = document.querySelector<HTMLFormElement>(selector);
+      const form = (this.config.shadowDom
+        ? deepQueryAll(document, selector)[0]
+        : document.querySelector(selector)) as HTMLFormElement | null;
 
       if (!form) {
         this.log(`Form not found with selector: ${selector}`);
@@ -559,7 +792,7 @@ export class AutoFormFiller {
         if (!values || !values.length) {
           return;
         }
-        const applied = this.fillField(field, values);
+        const applied = this.fillElement(field, values, { key, form });
         if (applied !== null) {
           filledData[key] = applied;
           this.log(`Filled field for ${key}:`, applied);
@@ -571,6 +804,7 @@ export class AutoFormFiller {
       if (filledKeys.length > 0) {
         this.log(`Successfully filled ${filledKeys.length} fields`);
         this.stopDOMObserver();
+        this.notifyFilled(form, filledData);
 
         if (this.config.cleanUrl) {
           this.removeFromUrl(filledKeys.filter(key => fromUrl.has(key)));
