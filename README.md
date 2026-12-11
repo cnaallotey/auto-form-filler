@@ -16,13 +16,17 @@ A lightweight, zero-dependency JavaScript library that automatically fills and s
 - 🏷️ **Match by Name**: Optionally fill any field whose `name` or `id` matches a parameter, with no mappings
 - 🧭 **Campaign Tracking**: Remember UTM and other parameters across pages until the visitor reaches the form
 - 🧹 **Clean URLs**: Optionally remove filled values from the address bar
-- 🔗 **Link Builder**: `buildPrefillUrl()` makes correctly encoded links
+- 🔗 **Link Builder**: `buildPrefillUrl()` makes correctly encoded links, and the docs site has a [link generator](https://cnaallotey.github.io/auto-form-filler/docs/#link-generator)
+- #️⃣ **Hash Links**: Optionally read values after `#`, which browsers never send to the server
+- 🧩 **Custom Components**: Fill Radix, Headless UI or MUI pickers with a small field handler
+- 🌐 **Web Components**: Fills components like Shoelace inputs, and can look inside shadow roots
+- 📣 **Fill Event**: `onFill` and an `autoformfill:filled` event say what was filled
 - ⚡ **Auto-Submit**: Optional automatic form submission with configurable delay
 - ⏳ **Late-Rendered Forms**: Optionally watches the DOM for forms rendered by frameworks after page load
 - ⚛️ **Framework-Friendly**: Values are set so React and similar libraries pick up the change
 - 🔄 **Custom Submission**: Support for both native form submission and custom submit functions
 - 🔍 **Debug Mode**: Built-in debugging tools for development
-- 📦 **Zero Dependencies**: Lightweight and fast
+- 📦 **Zero Dependencies**: About 5 kB gzipped
 - 🎨 **TypeScript Support**: Full TypeScript definitions included
 - 🎮 **Event Hooks**: Custom callbacks for form submission and error handling
 
@@ -184,6 +188,49 @@ const filler = autoFillForm({
 filler.clearPersisted();
 ```
 
+### Values after the `#`
+
+Browsers never send the part of a URL after `#` to the server, so values there stay out of server logs and most analytics.
+
+```javascript
+buildPrefillUrl('https://example.com/signup', { email: 'ada@example.com' }, { hash: true });
+// https://example.com/signup#email=ada%40example.com
+
+autoFillForm({ source: 'hash' }); // or 'both'; the hash wins
+```
+
+### Knowing when it fills
+
+```javascript
+autoFillForm({
+  onFill: (form, data) => analytics.track('Form pre-filled', data),
+});
+
+form.addEventListener('autoformfill:filled', (event) => {
+  console.log(event.detail.data); // only the values that filled a field
+});
+```
+
+### Custom components and web components
+
+Components that aren't native inputs, such as Radix, Headless UI or MUI pickers, need a field handler:
+
+```javascript
+autoFillForm({
+  matchByName: true,
+  fieldHandlers: [{
+    match: '[data-autofill="plan-picker"]',
+    fill: (element, values) => {
+      const option = element.querySelector(`[data-value="${values[0]}"]`);
+      if (!option) return false; // counts as skipped
+      option.click();
+    },
+  }],
+});
+```
+
+Web components such as Shoelace's `<sl-input>` are filled through their `value` (or `checked`) property without a handler. Set `shadowDom: true` to also find the form and fields inside open shadow roots.
+
 ### Building links
 
 ```javascript
@@ -251,9 +298,9 @@ Stops the DOM observer and cancels any pending fill or auto-submit. A destroyed 
 
 Forgets the values saved with `persist`.
 
-### `buildPrefillUrl(url: string, data: PrefillData, options?: { prefix?: string }): string`
+### `buildPrefillUrl(url: string, data: PrefillData, options?: { prefix?: string; hash?: boolean }): string`
 
-Adds values to a URL's query string, encoded so the library reads them back exactly. Arrays become repeated parameters and `null`/`undefined` remove a parameter. Keeps the existing query string and hash, and works with relative URLs.
+Adds values to a URL's query string (or, with `hash: true`, after the `#`), encoded so the library reads them back exactly. Arrays become repeated parameters and `null`/`undefined` remove a parameter. Keeps the existing query string and hash, and works with relative URLs.
 
 ### Configuration Options
 
@@ -318,6 +365,22 @@ interface FormFillerConfig {
 
   /** Where remembered parameters are kept (default: 'session') */
   persistStorage?: 'session' | 'local';
+
+  /** Read values from the query string, the #hash, or both (default: 'query') */
+  source?: 'query' | 'hash' | 'both';
+
+  /** Called after fields are filled, with the values that were filled */
+  onFill?: (form: HTMLFormElement, data: Record<string, string>) => void;
+
+  /** Fill components that aren't native inputs (default: []) */
+  fieldHandlers?: Array<{
+    match: string;
+    fill: (element: HTMLElement, values: string[], context: { key: string; form: HTMLFormElement }) => boolean | void;
+    hasValue?: (element: HTMLElement) => boolean;
+  }>;
+
+  /** Also search open shadow roots (default: false) */
+  shadowDom?: boolean;
 }
 ```
 

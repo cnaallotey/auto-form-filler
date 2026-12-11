@@ -1157,3 +1157,26 @@ h2 {
   margin-bottom: 12px;
   border: 0;
 }
+
+/* ---------- 1.4: six field types, ruled with a 1px gap ---------- */
+
+.rules-grid {
+  gap: 1px;
+  background: var(--line);
+}
+
+.rules-grid .rule {
+  border: 0 !important;
+  background: var(--bg);
+}
+
+@media (min-width: 1000px) {
+  .rules-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.step h3 a {
+  color: inherit;
+  text-decoration-color: var(--line-strong);
+}

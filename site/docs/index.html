@@ -100,11 +100,15 @@
             <li><a href="#field-mappings">Field mappings</a></li>
             <li><a href="#options">Options</a></li>
             <li><a href="#methods">Methods</a></li>
+            <li><a href="#events">Knowing when it fills</a></li>
             <li><a href="#building-links">Building links</a></li>
+            <li><a href="#link-generator">Link generator</a></li>
             <li><a href="#persist">Keeping values across pages</a></li>
             <li><a href="#auto-submit">Auto-submit</a></li>
             <li><a href="#late-forms">Forms that render late</a></li>
             <li><a href="#frameworks">React and other frameworks</a></li>
+            <li><a href="#custom-components">Custom components</a></li>
+            <li><a href="#web-components">Web components</a></li>
             <li><a href="#security">Security</a></li>
             <li><a href="#troubleshooting">When nothing is filled</a></li>
           </ul>
@@ -372,6 +376,26 @@ autoFillForm({ matchByName: true });</code></pre></div>
                 <td>Keep remembered values for this tab only, or across visits.</td>
               </tr>
               <tr>
+                <td><code>source</code><span class="type">'query' | 'hash' | 'both'</span><span class="since">New in 1.4.0</span></td>
+                <td><code>'query'</code></td>
+                <td>Where values are read from. <code>'hash'</code> reads <code>#email=…</code>, which browsers never send to the server. With <code>'both'</code> the hash wins.</td>
+              </tr>
+              <tr>
+                <td><code>onFill</code><span class="type">(form, data) =&gt; void</span><span class="since">New in 1.4.0</span></td>
+                <td>None</td>
+                <td>Called after at least one field is filled. See <a href="#events">Knowing when it fills</a>.</td>
+              </tr>
+              <tr>
+                <td><code>fieldHandlers</code><span class="type">FieldHandler[]</span><span class="since">New in 1.4.0</span></td>
+                <td><code>[]</code></td>
+                <td>Fill components that aren’t native inputs. See <a href="#custom-components">Custom components</a>.</td>
+              </tr>
+              <tr>
+                <td><code>shadowDom</code><span class="type">boolean</span><span class="since">New in 1.4.0</span></td>
+                <td><code>false</code></td>
+                <td>Also look for the form and fields inside open shadow roots. See <a href="#web-components">Web components</a>.</td>
+              </tr>
+              <tr>
                 <td><code>debug</code><span class="type">boolean</span></td>
                 <td><code>false</code></td>
                 <td>Log each step to the console with an <code>[AutoFormFiller]</code> prefix.</td>
@@ -423,6 +447,27 @@ filler.fillForm('#modal-signup');</code></pre></div>
         <p>Builds a link with values in it. See <a href="#building-links">Building links</a>.</p>
       </section>
 
+      <section id="events">
+        <h2>Knowing when it fills<span class="since">New in 1.4.0</span></h2>
+        <p>
+          After at least one field is filled, the library calls <code>onFill</code> and fires an
+          <code>autoformfill:filled</code> event on the form. The event bubbles, so you can listen on the
+          form, a parent or <code>document</code>. Both carry only the values that filled a field.
+        </p>
+        <div class="code"><pre><code>autoFillForm({
+  onFill: (form, data) =&gt; analytics.track('Form pre-filled', data),
+});
+
+<span class="tok-c">// Or listen for the event, for example to show a note</span>
+document.querySelector('#signup-form').addEventListener('autoformfill:filled', (event) =&gt; {
+  showNote(`We filled in ${Object.keys(event.detail.data).length} fields from your link.`);
+});</code></pre></div>
+        <p>
+          In TypeScript, <code>event.detail</code> is typed as <code>FilledEventDetail</code>, with
+          <code>form</code> and <code>data</code>. The event name is also exported as <code>FILLED_EVENT</code>.
+        </p>
+      </section>
+
       <section id="building-links">
         <h2>Building links<span class="since">New in 1.3.0</span></h2>
         <p>
@@ -445,6 +490,62 @@ buildPrefillUrl('https://example.com/signup?ref=email', {
           <code>/signup</code>. If you use a <code>prefix</code>, pass the same one:
           <code>buildPrefillUrl(url, data, { prefix: 'ff_' })</code>.
         </p>
+        <h3 id="hash-links">Values after the <code>#</code><span class="since">New in 1.4.0</span></h3>
+        <p>
+          Browsers never send the part of a URL after <code>#</code> to the server, so values there stay
+          out of server logs and most analytics. Build the link with <code>hash: true</code> and read it with
+          <code>source: 'hash'</code>:
+        </p>
+        <div class="code"><pre><code>buildPrefillUrl('https://example.com/signup', { email: 'ada@example.com' }, { hash: true });
+<span class="tok-c">// https://example.com/signup#email=ada%40example.com</span>
+
+autoFillForm({ source: 'hash', cleanUrl: true });</code></pre></div>
+        <p>
+          A plain anchor such as <code>#pricing</code> is never read as values. With <code>cleanUrl</code>,
+          filled values are removed from the hash too.
+        </p>
+      </section>
+
+      <section id="link-generator">
+        <h2>Link generator<span class="since">New in 1.4.0</span></h2>
+        <p>
+          Type the page with your form and the values to put in it. The link updates as you type, using
+          the same <code>buildPrefillUrl</code> as the library. Repeat a name to send several values.
+        </p>
+        <div class="generator" id="generator">
+          <label class="gen-field gen-url">
+            <span>Page with the form</span>
+            <input id="gen-url" type="url" value="https://example.com/signup" spellcheck="false" autocomplete="off">
+          </label>
+
+          <fieldset class="gen-values">
+            <legend>Values</legend>
+            <div class="gen-rows" id="gen-rows"></div>
+            <button class="button button-small" type="button" id="gen-add">Add a value</button>
+          </fieldset>
+
+          <div class="gen-options">
+            <label class="gen-field gen-prefix">
+              <span>Prefix <span class="gen-hint">optional</span></span>
+              <input id="gen-prefix" type="text" placeholder="ff_" spellcheck="false" autocomplete="off">
+            </label>
+            <label class="gen-check">
+              <input id="gen-hash" type="checkbox">
+              <span>Put values after <code>#</code>, so they aren’t sent to the server. Use <code>source: 'hash'</code> on the page.</span>
+            </label>
+          </div>
+
+          <div class="gen-output">
+            <span class="gen-output-label" id="gen-output-label">Your link</span>
+            <output id="gen-link" class="gen-link" aria-labelledby="gen-output-label" aria-live="polite"></output>
+            <div class="gen-actions">
+              <button class="button button-dark button-small" type="button" id="gen-copy">Copy link</button>
+              <a class="button button-small" id="gen-open" href="#" target="_blank" rel="noopener">Open link</a>
+            </div>
+          </div>
+
+          <div class="code"><pre><code id="gen-code"></code></pre></div>
+        </div>
       </section>
 
       <section id="persist">
@@ -557,6 +658,66 @@ export function SignupForm() {
         </p>
       </section>
 
+      <section id="custom-components">
+        <h2>Custom components<span class="since">New in 1.4.0</span></h2>
+        <ul class="logos logos-inline" aria-label="Component libraries">
+          <li style="--brand: var(--text)"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M11.52 24a7.68 7.68 0 0 1-7.68-7.68 7.68 7.68 0 0 1 7.68-7.68V24Zm0-24v7.68H3.84V0h7.68Zm4.8 7.68a3.84 3.84 0 1 1 0-7.68 3.84 3.84 0 0 1 0 7.68Z"/></svg>Radix UI</li>
+          <li style="--brand: #66E3FF"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4.477 13.192c-.36-2.274-.584-3.711-.65-4.805-.062-1.035.051-1.354.1-1.468.169-.395.424-.746.746-1.029.093-.081.363-.288 1.366-.548 1.06-.275 2.496-.507 4.769-.867 2.274-.36 3.71-.584 4.804-.65 1.034-.062 1.354.051 1.468.1.395.169.746.424 1.029.747.08.093.287.362.547 1.366.242.933.45 2.156.743 3.987l-14.646 4.89c-.085-.515-.176-1.085-.276-1.723Zm-3.762.596C.018 9.387-.33 7.187.425 5.422a6.665 6.665 0 0 1 1.743-2.401C3.614 1.757 5.813 1.41 10.211.713c4.4-.698 6.6-1.046 8.367-.291.92.393 1.74.99 2.399 1.743 1.264 1.447 1.612 3.647 2.308 8.047.697 4.4 1.045 6.601.29 8.366a6.664 6.664 0 0 1-1.743 2.402c-1.445 1.263-3.645 1.611-8.045 2.308-4.398.697-6.598 1.045-8.363.29a6.666 6.666 0 0 1-2.4-1.743c-1.263-1.448-1.611-3.648-2.308-8.048H.715v.001Zm7.759 7.814c1.178-.072 2.695-.31 4.94-.665 2.247-.356 3.762-.599 4.905-.895 1.107-.288 1.617-.568 1.947-.856a4.286 4.286 0 0 0 1.12-1.543c.172-.402.281-.974.212-2.116-.071-1.178-.309-2.696-.665-4.942-.355-2.247-.598-3.763-.894-4.906-.287-1.107-.568-1.618-.855-1.947a4.285 4.285 0 0 0-1.543-1.12c-.402-.174-.974-.282-2.116-.213-1.178.071-2.694.309-4.94.664-2.246.357-3.762.6-4.905.896-1.107.287-1.616.568-1.946.855a4.286 4.286 0 0 0-1.12 1.543c-.173.403-.281.974-.212 2.116.07 1.179.308 2.696.664 4.943.356 2.246.598 3.762.895 4.905.287 1.108.567 1.618.855 1.947.423.485.95.868 1.543 1.121.402.173.973.282 2.116.213Z"/></svg>Headless UI</li>
+          <li style="--brand: #007FFF"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M20.229 15.793a.666.666 0 0 0 .244-.243.666.666 0 0 0 .09-.333l.012-3.858a.666.666 0 0 1 .09-.333.666.666 0 0 1 .245-.243L23 9.58a.667.667 0 0 1 .333-.088.667.667 0 0 1 .333.09.667.667 0 0 1 .244.243.666.666 0 0 1 .089.333v7.014a.667.667 0 0 1-.335.578l-7.893 4.534a.666.666 0 0 1-.662 0l-6.194-3.542a.667.667 0 0 1-.246-.244.667.667 0 0 1-.09-.335v-3.537c0-.004.004-.006.008-.004s.008 0 .008-.005v-.004c0-.003.002-.005.004-.007l5.102-2.93c.004-.003.002-.01-.003-.01a.005.005 0 0 1-.004-.002.005.005 0 0 1-.001-.004l.01-3.467a.667.667 0 0 0-.333-.58.667.667 0 0 0-.667 0L8.912 9.799a.667.667 0 0 1-.665 0l-3.804-2.19a.667.667 0 0 0-.999.577v6.267a.667.667 0 0 1-.332.577.666.666 0 0 1-.332.09.667.667 0 0 1-.333-.088L.336 13.825a.667.667 0 0 1-.246-.244.667.667 0 0 1-.09-.336L.019 2.292a.667.667 0 0 1 .998-.577l7.23 4.153a.667.667 0 0 0 .665 0l7.228-4.153a.666.666 0 0 1 .333-.088.666.666 0 0 1 .333.09.667.667 0 0 1 .244.244.667.667 0 0 1 .088.333V13.25c0 .117-.03.232-.089.334a.667.667 0 0 1-.245.244l-3.785 2.18a.667.667 0 0 0-.245.245.666.666 0 0 0-.089.334.667.667 0 0 0 .09.334.666.666 0 0 0 .247.244l2.088 1.189a.67.67 0 0 0 .33.087.667.667 0 0 0 .332-.089l4.457-2.56Zm.438-9.828a.666.666 0 0 0 .09.335.666.666 0 0 0 .248.244.667.667 0 0 0 .67-.008l2.001-1.2a.666.666 0 0 0 .237-.243.667.667 0 0 0 .087-.329V2.32a.667.667 0 0 0-.091-.335.667.667 0 0 0-.584-.33.667.667 0 0 0-.334.094l-2 1.2a.666.666 0 0 0-.238.243.668.668 0 0 0-.086.329v2.445Z"/></svg>MUI</li>
+        </ul>
+        <p>
+          Dropdowns, date pickers and comboboxes from libraries like Radix UI, Headless UI and MUI aren’t real
+          <code>&lt;select&gt;</code> or <code>&lt;input&gt;</code> elements, so the library can’t fill them on its
+          own. Give it a field handler: a selector for the elements it covers and a function that puts the value in.
+        </p>
+        <div class="code"><pre><code>autoFillForm({
+  matchByName: true,
+  fieldHandlers: [
+    {
+      match: '[data-autofill="plan-picker"]',
+      fill: (element, values) =&gt; {
+        const option = element.querySelector(`[data-value="${values[0]}"]`);
+        if (!option) return false;   <span class="tok-c">// counts as skipped</span>
+        option.click();
+      },
+      hasValue: (element) =&gt; element.hasAttribute('data-selected'),   <span class="tok-c">// for overwrite: false</span>
+    },
+  ],
+});</code></pre></div>
+        <ul>
+          <li>A handler is used for any element its <code>match</code> selector matches, found through a mapping or <code>matchByName</code>. It takes priority over the built-in filling.</li>
+          <li><code>fill</code> gets the element, every value of the parameter, and <code>{ key, form }</code>. Return <code>false</code> when the value doesn’t fit.</li>
+          <li>With <code>matchByName</code>, an element whose <code>name</code> or <code>id</code> attribute equals the parameter is matched even if it isn’t an input, as long as a handler covers it.</li>
+          <li>If a handler throws, <code>onError</code> is called and the other fields are still filled.</li>
+        </ul>
+      </section>
+
+      <section id="web-components">
+        <h2>Web components<span class="since">New in 1.4.0</span></h2>
+        <ul class="logos logos-inline" aria-label="Web component tools">
+          <li style="--brand: #324FFF"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M2.4 9.6l4.8 4.8V24l-4.8-4.8V9.6zm4.8-4.8v9.6L12 9.6V0L7.2 4.8zM12 9.6v9.6l4.8-4.8V4.8L12 9.6zm4.8 4.8V24l4.8-4.8V9.6l-4.8 4.8z"/></svg>Lit</li>
+          <li style="--brand: #29ABE2"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M11.731 2.225l-.01.016H5.618L0 11.979l5.618 9.736h12.8l.04.06 2.134-3.735.518-.893h-.008l.008-.014-.626-.75h.895l.006-.01.008.01L24 11.994l-2.607-4.39-.003.005-.011-.02h-.945l.63-.763-2.606-4.57-.006.01-.024-.04H11.73zM9.107 6.824h6.19l-.53.764h-.023l2.398 4.015h.875l-.277.328.357.435h-.956l-2.398 4.015h.027l.523.764H9.074l-2.99-5.168 3.022-5.155z"/></svg>Web components</li>
+        </ul>
+        <p>
+          Web components such as Shoelace’s <code>&lt;sl-input&gt;</code> and <code>&lt;sl-checkbox&gt;</code> are
+          filled without a handler: the library sets their <code>value</code> property, or <code>checked</code> for
+          yes/no values, then fires <code>input</code> and <code>change</code>.
+        </p>
+        <p>
+          Some components keep a real input inside a shadow root, and some apps put the whole form in one. Normal
+          page searches can’t see inside, so turn on <code>shadowDom</code> to look in open shadow roots too:
+        </p>
+        <div class="code"><pre><code>autoFillForm({
+  formSelector: '#signup-form',
+  matchByName: true,
+  shadowDom: true,
+});</code></pre></div>
+        <p>
+          Closed shadow roots can’t be searched. <code>observeDOM</code> only notices changes outside shadow roots,
+          so for a form that renders late inside a component, call <code>fillForm()</code> once it has rendered.
+        </p>
+      </section>
+
       <section id="security">
         <h2>Security</h2>
         <p>
@@ -579,8 +740,9 @@ export function SignupForm() {
           <li>
             <strong>Keep personal data out of links you publish.</strong> Query strings end up in browser
             history, server logs and analytics. Pre-filling an email is fine in a link sent to that person,
-            not in a public one. Turn on <code>cleanUrl</code> to remove the values from the address bar as
-            soon as they’re filled, so they don’t stay in history or get shared by copying the link.
+            not in a public one. Put values after the <code>#</code> with <a href="#hash-links"><code>source: 'hash'</code></a>
+            so they never reach your server, and turn on <code>cleanUrl</code> to remove them from the address bar as
+            soon as they’re filled.
           </li>
           <li><strong>Validate on the server</strong>, as you would for any form.</li>
         </ul>
@@ -608,6 +770,10 @@ export function SignupForm() {
             attach the field with <code>form="your-form-id"</code>.
           </li>
           <li>
+            <strong>The field is a custom component or inside a web component.</strong> Add a
+            <a href="#custom-components">field handler</a>, or turn on <a href="#web-components"><code>shadowDom</code></a>.
+          </li>
+          <li>
             <strong>The value doesn’t fit.</strong> Radio and select values must match an option, and
             checkboxes only take yes/no style values. The console names the value that was skipped.
           </li>
@@ -633,8 +799,10 @@ export function SignupForm() {
     </div>
   </footer>
 
+  <script src="../auto-form-filler.js"></script>
   <script src="../site.js"></script>
   <script src="docs.js"></script>
+  <script src="generator.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/motion@14.10.1/dist/motion.js"></script>
   <script src="../animations.js"></script>
 </body>

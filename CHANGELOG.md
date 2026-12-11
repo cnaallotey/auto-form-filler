@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-11
+
+### Added
+- `source: 'hash' | 'both'` reads values after `#`, which browsers never send to the server; `cleanUrl` removes them from the hash too
+- `buildPrefillUrl(url, data, { hash: true })` puts values after `#`
+- `onFill` callback and a bubbling `autoformfill:filled` event (`FILLED_EVENT`) with the filled values
+- `fieldHandlers` fill components that aren't native inputs, such as Radix, Headless UI or MUI pickers
+- Web components are filled through their `value` or `checked` property, and `shadowDom: true` also searches open shadow roots
+- Link generator on the docs site
+
+### Changed
+- Published builds are minified, with source maps that include the TypeScript source: about 5 kB gzipped with everything above, down from 6.9 kB in 1.3.0
+- `input` and `change` events are dispatched with `composed: true`, so they cross shadow-root boundaries like real ones
+
 ## [1.3.0] - 2026-11-23
 
 ### Added

@@ -1,4 +1,4 @@
-import { AutoFormFiller, FormFillerConfig, autoFillForm, buildPrefillUrl, PERSIST_STORAGE_KEY } from '../index';
+import { AutoFormFiller, FormFillerConfig, autoFillForm, buildPrefillUrl, PERSIST_STORAGE_KEY, FILLED_EVENT, FilledEventDetail } from '../index';
 
 function setQuery(search: string): void {
   Object.defineProperty(window, 'location', {
@@ -1098,5 +1098,339 @@ describe('buildPrefillUrl', () => {
 
     new AutoFormFiller({ matchByName: true }).fillForm();
     expect((document.querySelector('textarea') as HTMLTextAreaElement).value).toBe(tricky);
+  });
+});
+
+describe('1.4 features', () => {
+  function setLocation(href: string): void {
+    const url = new URL(href);
+    Object.defineProperty(window, 'location', {
+      value: { href: url.href, search: url.search, pathname: url.pathname, hash: url.hash },
+      writable: true
+    });
+  }
+
+  function el<T extends Element = HTMLInputElement>(selector: string, root: ParentNode = document): T {
+    return root.querySelector(selector) as unknown as T;
+  }
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+    jest.restoreAllMocks();
+  });
+
+  describe('source: hash', () => {
+    it('ignores the hash by default', () => {
+      document.body.innerHTML = '<form><input name="email"></form>';
+      setLocation('https://example.com/signup#email=a%40b.c');
+
+      expect(new AutoFormFiller().fillForm()).toBe(false);
+    });
+
+    it('reads values from the hash', () => {
+      document.body.innerHTML = '<form><input name="email"><input name="plan"></form>';
+      setLocation('https://example.com/signup#email=a%40b.c&plan=team');
+
+      new AutoFormFiller({ source: 'hash', matchByName: true }).fillForm();
+      expect(el('[name="email"]').value).toBe('a@b.c');
+      expect(el('[name="plan"]').value).toBe('team');
+    });
+
+    it('accepts a ? after the #', () => {
+      document.body.innerHTML = '<form><input name="email"></form>';
+      setLocation('https://example.com/signup#?email=a%40b.c');
+
+      new AutoFormFiller({ source: 'hash' }).fillForm();
+      expect(el('input').value).toBe('a@b.c');
+    });
+
+    it('treats a plain anchor as no values', () => {
+      document.body.innerHTML = '<form><input name="pricing"></form>';
+      setLocation('https://example.com/#pricing');
+
+      expect(new AutoFormFiller({ source: 'both', matchByName: true }).fillForm()).toBe(false);
+    });
+
+    it('lets the hash win over the query string with source: both', () => {
+      document.body.innerHTML = '<form><input name="email"><input name="firstname"></form>';
+      setLocation('https://example.com/?email=query%40x.com&firstname=Ada#email=hash%40x.com');
+
+      new AutoFormFiller({ source: 'both' }).fillForm();
+      expect(el('[name="email"]').value).toBe('hash@x.com');
+      expect(el('[name="firstname"]').value).toBe('Ada');
+    });
+
+    it('removes filled values from the hash with cleanUrl, keeping the rest', () => {
+      document.body.innerHTML = '<form><input name="email"></form>';
+      setLocation('https://example.com/signup?ref=hn#email=a%40b.c&step=2');
+      const replaceState = jest.spyOn(window.history, 'replaceState').mockImplementation(() => {});
+
+      new AutoFormFiller({ source: 'hash', cleanUrl: true }).fillForm();
+      expect(replaceState).toHaveBeenCalledWith(window.history.state, '', '/signup?ref=hn#step=2');
+    });
+
+    it('drops the # entirely when nothing is left in it', () => {
+      document.body.innerHTML = '<form><input name="email"></form>';
+      setLocation('https://example.com/signup#email=a%40b.c');
+      const replaceState = jest.spyOn(window.history, 'replaceState').mockImplementation(() => {});
+
+      new AutoFormFiller({ source: 'hash', cleanUrl: true }).fillForm();
+      expect(replaceState).toHaveBeenCalledWith(window.history.state, '', '/signup');
+    });
+
+    it('builds hash links with buildPrefillUrl', () => {
+      expect(buildPrefillUrl('/signup?ref=hn#pricing', { email: 'a@b.c' }, { hash: true }))
+        .toBe('/signup?ref=hn#email=a%40b.c');
+      expect(buildPrefillUrl('/signup#step=2', { email: 'a@b.c' }, { hash: true }))
+        .toBe('/signup#step=2&email=a%40b.c');
+      expect(buildPrefillUrl('/signup', { email: 'a@b.c' }, { hash: true, prefix: 'ff_' }))
+        .toBe('/signup#ff_email=a%40b.c');
+    });
+
+    it('round-trips a hash link through the filler', () => {
+      document.body.innerHTML = '<form><textarea name="message"></textarea></form>';
+      const tricky = '100% off & free + "quotes"';
+      setLocation('https://example.com' + buildPrefillUrl('/contact', { message: tricky }, { hash: true }));
+
+      new AutoFormFiller({ source: 'hash', matchByName: true }).fillForm();
+      expect(el<HTMLTextAreaElement>('textarea').value).toBe(tricky);
+    });
+  });
+
+  describe('filled event and onFill', () => {
+    it('fires a bubbling event with the filled values', () => {
+      document.body.innerHTML = '<form><input name="email"><input name="plan"></form>';
+      setLocation('https://example.com/?email=a%40b.c&plan=team&ref=hn');
+      const listener = jest.fn();
+      document.addEventListener(FILLED_EVENT, listener);
+
+      new AutoFormFiller({ matchByName: true }).fillForm();
+      document.removeEventListener(FILLED_EVENT, listener);
+
+      expect(listener).toHaveBeenCalledTimes(1);
+      const detail = (listener.mock.calls[0][0] as CustomEvent<FilledEventDetail>).detail;
+      expect(detail.form).toBe(document.querySelector('form'));
+      expect(detail.data).toEqual({ email: 'a@b.c', plan: 'team' });
+    });
+
+    it('types the event detail on form listeners', () => {
+      document.body.innerHTML = '<form><input name="email"></form>';
+      setLocation('https://example.com/?email=a%40b.c');
+      let email = '';
+      document.querySelector('form')!.addEventListener('autoformfill:filled', (event) => {
+        email = event.detail.data.email;
+      });
+
+      new AutoFormFiller().fillForm();
+      expect(email).toBe('a@b.c');
+    });
+
+    it('calls onFill with the filled values', () => {
+      document.body.innerHTML = '<form><input name="email"></form>';
+      setLocation('https://example.com/?email=a%40b.c');
+      const onFill = jest.fn();
+
+      new AutoFormFiller({ onFill }).fillForm();
+      expect(onFill).toHaveBeenCalledWith(document.querySelector('form'), { email: 'a@b.c' });
+    });
+
+    it('does nothing when no field was filled', () => {
+      document.body.innerHTML = '<form><input name="email"></form>';
+      setLocation('https://example.com/?ref=hn');
+      const onFill = jest.fn();
+      const listener = jest.fn();
+      document.addEventListener(FILLED_EVENT, listener);
+
+      new AutoFormFiller({ onFill }).fillForm();
+      document.removeEventListener(FILLED_EVENT, listener);
+      expect(onFill).not.toHaveBeenCalled();
+      expect(listener).not.toHaveBeenCalled();
+    });
+
+    it('reports an onFill error and still fires the event', () => {
+      document.body.innerHTML = '<form><input name="email"></form>';
+      setLocation('https://example.com/?email=a%40b.c');
+      const onError = jest.fn();
+      const listener = jest.fn();
+      document.addEventListener(FILLED_EVENT, listener);
+
+      new AutoFormFiller({ onError, onFill: () => { throw new Error('analytics down'); } }).fillForm();
+      document.removeEventListener(FILLED_EVENT, listener);
+      expect(onError).toHaveBeenCalledWith(new Error('analytics down'));
+      expect(listener).toHaveBeenCalled();
+    });
+  });
+
+  describe('fieldHandlers', () => {
+    const combobox = {
+      match: '[role="combobox"]',
+      fill: (element: HTMLElement, values: string[]) => {
+        const option = Array.from(element.querySelectorAll('[role="option"]'))
+          .find(o => o.getAttribute('data-value') === values[values.length - 1]);
+        if (!option) return false;
+        element.setAttribute('data-selected', option.getAttribute('data-value')!);
+        return true;
+      },
+      hasValue: (element: HTMLElement) => element.hasAttribute('data-selected')
+    };
+
+    const comboHtml = `<form>
+      <div id="plan-picker" role="combobox" name="plan">
+        <div role="option" data-value="solo"></div><div role="option" data-value="team"></div>
+      </div>
+    </form>`;
+
+    it('fills a mapped component with a handler', () => {
+      document.body.innerHTML = comboHtml;
+      setLocation('https://example.com/?plan=team');
+      const onFill = jest.fn();
+
+      new AutoFormFiller({ fieldHandlers: [combobox], fieldMappings: { plan: '#plan-picker' }, onFill }).fillForm();
+      expect(el('#plan-picker').getAttribute('data-selected')).toBe('team');
+      expect(onFill).toHaveBeenCalledWith(expect.anything(), { plan: 'team' });
+    });
+
+    it('finds the component by name with matchByName', () => {
+      document.body.innerHTML = comboHtml;
+      setLocation('https://example.com/?plan=solo');
+
+      new AutoFormFiller({ fieldHandlers: [combobox], matchByName: true }).fillForm();
+      expect(el('#plan-picker').getAttribute('data-selected')).toBe('solo');
+    });
+
+    it('counts a handler that returns false as skipped', () => {
+      document.body.innerHTML = comboHtml;
+      setLocation('https://example.com/?plan=enterprise');
+
+      expect(new AutoFormFiller({ fieldHandlers: [combobox], matchByName: true }).fillForm()).toBe(false);
+    });
+
+    it('uses hasValue with overwrite: false', () => {
+      document.body.innerHTML = comboHtml;
+      el('#plan-picker').setAttribute('data-selected', 'solo');
+      setLocation('https://example.com/?plan=team');
+
+      new AutoFormFiller({ fieldHandlers: [combobox], matchByName: true, overwrite: false }).fillForm();
+      expect(el('#plan-picker').getAttribute('data-selected')).toBe('solo');
+    });
+
+    it('takes priority over native filling', () => {
+      document.body.innerHTML = '<form><input name="start" class="date-picker"></form>';
+      setLocation('https://example.com/?start=2026-12-24');
+      const fill = jest.fn((element: HTMLElement, values: string[]) => {
+        (element as HTMLInputElement).value = values[0].split('-').reverse().join('/');
+      });
+
+      new AutoFormFiller({ fieldHandlers: [{ match: '.date-picker', fill }], matchByName: true }).fillForm();
+      expect(fill).toHaveBeenCalledWith(el('input'), ['2026-12-24'], { key: 'start', form: document.querySelector('form') });
+      expect(el('input').value).toBe('24/12/2026');
+    });
+
+    it('reports a handler that throws', () => {
+      document.body.innerHTML = comboHtml;
+      setLocation('https://example.com/?plan=team');
+      const onError = jest.fn();
+
+      new AutoFormFiller({
+        onError,
+        matchByName: true,
+        fieldHandlers: [{ match: '[role="combobox"]', fill: () => { throw new Error('picker broke'); } }]
+      }).fillForm();
+      expect(onError).toHaveBeenCalledWith(new Error('picker broke'));
+    });
+
+    it('skips a non-input element with no handler', () => {
+      document.body.innerHTML = comboHtml;
+      setLocation('https://example.com/?plan=team');
+
+      expect(new AutoFormFiller({ fieldMappings: { plan: '#plan-picker' } }).fillForm()).toBe(false);
+    });
+  });
+
+  describe('web components', () => {
+    class TestInput extends HTMLElement {
+      value = '';
+    }
+    class TestCheckbox extends HTMLElement {
+      checked = false;
+      value = 'on';
+    }
+    class TestShadowField extends HTMLElement {
+      constructor() {
+        super();
+        this.attachShadow({ mode: 'open' }).innerHTML = '<input name="company">';
+      }
+    }
+    class TestShadowForm extends HTMLElement {
+      constructor() {
+        super();
+        this.attachShadow({ mode: 'open' }).innerHTML = '<form id="inner"><input name="email"></form>';
+      }
+    }
+
+    beforeAll(() => {
+      customElements.define('test-input', TestInput);
+      customElements.define('test-checkbox', TestCheckbox);
+      customElements.define('test-shadow-field', TestShadowField);
+      customElements.define('test-shadow-form', TestShadowForm);
+    });
+
+    it('fills a web component through its value property', () => {
+      document.body.innerHTML = '<form><test-input name="email"></test-input></form>';
+      setLocation('https://example.com/?email=a%40b.c');
+      const onInput = jest.fn();
+      document.querySelector('test-input')!.addEventListener('input', onInput);
+
+      expect(new AutoFormFiller({ matchByName: true }).fillForm()).toBe(true);
+      expect((document.querySelector('test-input') as TestInput).value).toBe('a@b.c');
+      expect(onInput).toHaveBeenCalled();
+    });
+
+    it('checks a web component with a checked property', () => {
+      document.body.innerHTML = '<form><test-checkbox name="newsletter"></test-checkbox></form>';
+      setLocation('https://example.com/?newsletter=yes');
+
+      new AutoFormFiller({ matchByName: true }).fillForm();
+      expect((document.querySelector('test-checkbox') as TestCheckbox).checked).toBe(true);
+    });
+
+    it('leaves a web component with a value alone with overwrite: false', () => {
+      document.body.innerHTML = '<form><test-input name="email"></test-input></form>';
+      (document.querySelector('test-input') as TestInput).value = 'typed@me.com';
+      setLocation('https://example.com/?email=a%40b.c');
+
+      new AutoFormFiller({ matchByName: true, overwrite: false }).fillForm();
+      expect((document.querySelector('test-input') as TestInput).value).toBe('typed@me.com');
+    });
+
+    it('fills an input inside a shadow root only with shadowDom: true', () => {
+      document.body.innerHTML = '<form><test-shadow-field></test-shadow-field></form>';
+      setLocation('https://example.com/?company=Acme');
+      const inner = () => document.querySelector('test-shadow-field')!.shadowRoot!.querySelector('input')!;
+
+      expect(new AutoFormFiller({ matchByName: true }).fillForm()).toBe(false);
+      expect(new AutoFormFiller({ matchByName: true, shadowDom: true }).fillForm()).toBe(true);
+      expect(inner().value).toBe('Acme');
+    });
+
+    it('finds a form inside a shadow root with shadowDom: true', () => {
+      document.body.innerHTML = '<test-shadow-form></test-shadow-form>';
+      setLocation('https://example.com/?email=a%40b.c');
+      const input = () => document.querySelector('test-shadow-form')!.shadowRoot!.querySelector('input')!;
+
+      expect(new AutoFormFiller({ formSelector: '#inner' }).fillForm()).toBe(false);
+      expect(new AutoFormFiller({ formSelector: '#inner', shadowDom: true }).fillForm()).toBe(true);
+      expect(input().value).toBe('a@b.c');
+    });
+
+    it('sends change events out of the shadow root', () => {
+      document.body.innerHTML = '<form><test-shadow-field></test-shadow-field></form>';
+      setLocation('https://example.com/?company=Acme');
+      const onChange = jest.fn();
+      document.querySelector('form')!.addEventListener('change', onChange);
+
+      new AutoFormFiller({ matchByName: true, shadowDom: true }).fillForm();
+      expect(onChange).toHaveBeenCalled();
+    });
   });
 });
